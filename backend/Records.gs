@@ -87,13 +87,13 @@ function invalidateRecordsCache_() {
     var metaRaw = cache.get('REC_CACHE_META');
     if (metaRaw) {
       var meta = JSON.parse(metaRaw);
-      var keys = ['REC_CACHE_META'];
+      var keys = ['REC_CACHE_META', 'DASH_BUNDLE_ALL'];
       for (var i = 0; i < (meta.chunks || 0); i++) {
         keys.push('REC_CACHE_' + i);
       }
       cache.removeAll(keys);
     } else {
-      cache.remove('REC_CACHE_META');
+      cache.removeAll(['REC_CACHE_META', 'DASH_BUNDLE_ALL']);
     }
   } catch (e) {}
 }
@@ -110,7 +110,7 @@ function readAllRecords_(skipCache) {
   }
 
   var ss = getSpreadsheet();
-  var sheet = ss.getSheetByName(CONFIG.SHEETS.RECORDS);
+  var sheet = getRecordsSheet_(ss);
   if (!sheet || sheet.getLastRow() <= 1) {
     return { sheet: sheet, headers: [], headerMap: {}, records: [] };
   }
@@ -293,6 +293,7 @@ function buildRowArrayFromRecord_(rawHeaders, hMap, rec) {
 }
 
 function handleCreateRecord(user, payload) {
+  requireAction(user, 'CREATE_TICKET');
   validateRecordInput_(payload, false);
 
   // Duplicate submission guard
@@ -341,25 +342,25 @@ function handleCreateRecord(user, payload) {
     var nowStr = formatTimestamp(now);
     var newRec = {
       sNo: maxSNo + 1,
-      fileNo: String(payload.fileNo).trim(),
+      fileNo: sanitizeFormula_(payload.fileNo),
       fileSentDate: String(payload.fileSentDate || '').trim(),
       fileAssignedConsole: String(payload.fileAssignedConsole || '').trim(),
       startDate: String(payload.startDate).trim(),
       startTime: String(payload.startTime).trim(),
-      ticketNo: reqTicketNo,
+      ticketNo: sanitizeFormula_(reqTicketNo),
       permitType: normalizePermitType(payload.permitType),
-      application: String(payload.application || '').trim(),
-      proposalCategory: String(payload.proposalCategory || '').trim(),
-      supportReason: String(payload.supportReason || '').trim(),
-      supportedBy: String(payload.supportedBy).trim(),
-      fileStatus: String(payload.fileStatus).trim(),
+      application: sanitizeFormula_(payload.application || ''),
+      proposalCategory: sanitizeFormula_(payload.proposalCategory || ''),
+      supportReason: sanitizeFormula_(payload.supportReason || ''),
+      supportedBy: sanitizeFormula_(payload.supportedBy),
+      fileStatus: sanitizeFormula_(payload.fileStatus),
       endDate: String(payload.endDate || '').trim(),
       endTime: String(payload.endTime || '').trim(),
       totalHours: slaEval.totalHours !== null ? slaEval.totalHours : '',
-      remarks: String(payload.remarks || '').trim(),
+      remarks: sanitizeFormula_(payload.remarks || ''),
       sla: slaEval.slaCategory,
       resubmissionCount: Number(payload.resubmissionCount) || 0,
-      assignedTo: String(payload.assignedTo || '').trim(),
+      assignedTo: sanitizeFormula_(payload.assignedTo || ''),
       recordId: generateRecordId('SCR'),
       parentRecordId: String(payload.parentRecordId || '').trim(),
       activityType: String(payload.activityType || 'Initial').trim(),
@@ -639,12 +640,85 @@ function paginateAndSort_(records, payload) {
 }
 
 function handleSearchTicket(user, payload) {
+  if (
+    !hasAction(user, 'VIEW_SOURCE_DATA') &&
+    !hasAction(user, 'VIEW_ALL_TICKETS_READONLY') &&
+    !hasAction(user, 'VIEW_OWN_TICKETS')
+  ) {
+    throw new Error('403 Forbidden: Missing permission to search tickets.');
+  }
   var db = readAllRecords_();
   var accessible = db.records.filter(function (r) {
     return canAccessRecord(user, r);
   });
   var filtered = filterRecords_(accessible, payload || {});
   return paginateAndSort_(filtered, payload || {});
+}
+
+function handleReassignTicket(user, payload) {
+  requireAction(user, 'REASSIGN_OWN_TICKET');
+  var recordId = String((payload && payload.recordId) || '').trim();
+  var toUser = sanitizeFormula_(payload && payload.toUser);
+  var reason = sanitizeFormula_(payload && payload.reason);
+
+  if (!recordId) throw new Error('Record ID is required.');
+  if (!toUser) throw new Error('Target colleague is required.');
+  if (reason.length < 5) throw new Error('Mandatory reassignment reason must be at least 5 characters.');
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var db = readAllRecords_(true);
+    var existing = null;
+    for (var i = 0; i < db.records.length; i++) {
+      if (db.records[i].recordId === recordId) {
+        existing = db.records[i];
+        break;
+      }
+    }
+    if (!existing) throw new Error('Record not found: ' + recordId);
+
+    if (!hasAction(user, 'UPDATE_ANY_TICKET') && !isOwnRecord(user, existing)) {
+      throw new Error('403 Forbidden: You can only reassign tickets handled by or assigned to you.');
+    }
+
+    var previousAssignee = existing.assignedTo;
+    var nowStr = formatTimestamp(new Date());
+    var updatedRec = {};
+    var keys = Object.keys(existing);
+    for (var k = 0; k < keys.length; k++) {
+      updatedRec[keys[k]] = existing[keys[k]];
+    }
+    updatedRec.assignedTo = toUser;
+    updatedRec.activityType = 'Reassigned to ' + toUser;
+    updatedRec.updatedAt = nowStr;
+    updatedRec.updatedBy = user.email;
+
+    var rowArr = buildRowArrayFromRecord_(db.headers, db.headerMap, updatedRec);
+    db.sheet.getRange(existing.rowIndex, 1, 1, db.headers.length).setValues([rowArr]);
+    invalidateRecordsCache_();
+
+    writeAuditLog({
+      recordId: recordId,
+      action: 'REASSIGN',
+      user: user.email,
+      previousValues: { assignedTo: previousAssignee },
+      updatedValues: { assignedTo: toUser },
+      reason: reason
+    });
+
+    createReassignmentNotification_({
+      recordId: recordId,
+      fileNo: existing.fileNo,
+      fromUser: user.name,
+      toUser: toUser,
+      reason: reason
+    });
+
+    return { ok: true, assignedTo: toUser, record: updatedRec };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function handleGetMyRecords(user, payload) {

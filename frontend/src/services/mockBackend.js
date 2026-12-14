@@ -27,10 +27,55 @@ async function ensureBaseDb() {
   return baseDbPromise;
 }
 
+const ALL_CAPABILITIES = [
+  'VIEW_OVERALL_DASHBOARD',
+  'VIEW_ENGINEER_DASHBOARD',
+  'VIEW_TEAM_PERFORMANCE',
+  'VIEW_SOURCE_DATA',
+  'EXPORT_DATA',
+  'VIEW_OWN_TICKETS',
+  'VIEW_ALL_TICKETS_READONLY',
+  'CREATE_TICKET',
+  'UPDATE_OWN_TICKET',
+  'UPDATE_ANY_TICKET',
+  'REASSIGN_OWN_TICKET',
+  'MANAGE_ENGINEERS',
+  'CONFIGURE_GUEST_ACCESS',
+  'MANAGE_ALL_USERS_RBAC',
+];
+
+const DEFAULT_ROLE_PERMISSIONS = {
+  OWNER: [
+    'VIEW_OVERALL_DASHBOARD',
+    'VIEW_ENGINEER_DASHBOARD',
+    'VIEW_TEAM_PERFORMANCE',
+    'VIEW_SOURCE_DATA',
+    'EXPORT_DATA',
+    'VIEW_OWN_TICKETS',
+    'VIEW_ALL_TICKETS_READONLY',
+    'CREATE_TICKET',
+    'UPDATE_OWN_TICKET',
+    'UPDATE_ANY_TICKET',
+    'REASSIGN_OWN_TICKET',
+    'MANAGE_ENGINEERS',
+    'CONFIGURE_GUEST_ACCESS',
+  ],
+  SUPPORT_ENGINEER: [
+    'VIEW_ENGINEER_DASHBOARD',
+    'VIEW_OWN_TICKETS',
+    'VIEW_ALL_TICKETS_READONLY',
+    'CREATE_TICKET',
+    'UPDATE_OWN_TICKET',
+    'REASSIGN_OWN_TICKET',
+  ],
+  VIEWER: ['VIEW_OVERALL_DASHBOARD'],
+  GUEST: [],
+};
+
 function loadEdits() {
   try {
     const raw = localStorage.getItem(EDITS_KEY);
-    if (!raw) return { added: [], updated: {}, auditLogs: [], employees: [], dropdowns: {} };
+    if (!raw) return { added: [], updated: {}, auditLogs: [], employees: [], dropdowns: {}, rolePermissions: null, notifications: [] };
     const parsed = JSON.parse(raw);
     return {
       added: Array.isArray(parsed.added) ? parsed.added : [],
@@ -38,9 +83,11 @@ function loadEdits() {
       auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
       employees: Array.isArray(parsed.employees) ? parsed.employees : [],
       dropdowns: parsed.dropdowns && typeof parsed.dropdowns === 'object' ? parsed.dropdowns : {},
+      rolePermissions: parsed.rolePermissions && typeof parsed.rolePermissions === 'object' ? parsed.rolePermissions : null,
+      notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
     };
   } catch {
-    return { added: [], updated: {}, auditLogs: [], employees: [], dropdowns: {} };
+    return { added: [], updated: {}, auditLogs: [], employees: [], dropdowns: {}, rolePermissions: null, notifications: [] };
   }
 }
 
@@ -195,14 +242,20 @@ function computeKpis(records) {
 }
 
 export function getDemoUser(role = 'ADMIN') {
+  const norm = role === 'TEAM' ? 'SUPPORT_ENGINEER' : String(role || 'ADMIN').toUpperCase();
+  const edits = loadEdits();
+  const rolePerms = { ...DEFAULT_ROLE_PERMISSIONS, ...(edits.rolePermissions || {}) };
+  const actions = norm === 'ADMIN' ? ALL_CAPABILITIES.slice() : (rolePerms[norm] || []);
   return {
     employeeId: 'EMP-0001',
-    name: role === 'ADMIN' ? 'Prachi' : 'Akhila',
-    email: role === 'ADMIN' ? 'admin@apdpms.local' : 'team@apdpms.local',
-    role,
+    name: norm === 'ADMIN' || norm === 'OWNER' ? 'Prachi' : 'Akhila',
+    email: `${norm.toLowerCase()}@apdpms.local`,
+    role: norm,
     department: 'Scrutiny Support',
     status: 'Active',
     picture: '',
+    allowedPermits: ['ALL'],
+    actions,
   };
 }
 
@@ -212,7 +265,14 @@ export async function callMockApi(action, payload = {}, user) {
 
   switch (action) {
     case 'verifySession':
-      return { user };
+      return { sessionToken: 'demo-session-token', user };
+
+    case 'loginWithPasscode': {
+      const email = String(payload.email || '').trim().toLowerCase();
+      if (!email) throw new Error('Email and Passcode are required.');
+      const demo = getDemoUser('ADMIN');
+      return { sessionToken: 'demo-session-token', user: { ...demo, email } };
+    }
 
     case 'getDropdownOptions': {
       const allItems = {};
@@ -374,6 +434,13 @@ export async function callMockApi(action, payload = {}, user) {
       );
       const auditLogs = edits.auditLogs.filter((l) => l.recordId === record.recordId);
       return { record, relatedActivities, auditLogs };
+    }
+
+    case 'getDashboardBundle': {
+      const summary = await callMockApi('getDashboardSummary', payload, user);
+      const charts = await callMockApi('getChartData', payload, user);
+      const employeeAnalytics = await callMockApi('getEmployeeAnalytics', payload, user);
+      return { summary, charts, employeeAnalytics };
     }
 
     case 'getDashboardSummary': {
@@ -606,13 +673,130 @@ export async function callMockApi(action, payload = {}, user) {
     case 'exportReport':
       return { records: filterRecs(evaluated.filter((r) => canAccess(user, r)), payload) };
 
+    case 'reassignTicket': {
+      const existing = evaluated.find((r) => r.recordId === payload.recordId);
+      if (!existing) throw new Error('Record not found.');
+      const reason = String(payload.reason || '').trim();
+      const toUser = String(payload.toUser || '').trim();
+      if (!toUser) throw new Error('Target colleague is required.');
+      if (reason.length < 5) throw new Error('Mandatory reassignment reason must be at least 5 characters.');
+      const now = new Date().toISOString();
+      const updated = evalRecord({
+        ...existing,
+        assignedTo: toUser,
+        activityType: `Reassigned to ${toUser}`,
+        updatedAt: now,
+        updatedBy: user.email,
+      });
+      edits.updated[updated.recordId] = updated;
+      edits.auditLogs.push({
+        logId: `LOG-${Date.now()}`,
+        recordId: updated.recordId,
+        action: 'REASSIGN',
+        user: user.email,
+        timestamp: now,
+        reason,
+      });
+      edits.notifications.unshift({
+        notificationId: `NTF-${Date.now()}`,
+        type: 'REASSIGNMENT',
+        recordId: updated.recordId,
+        fileNo: existing.fileNo,
+        fromUser: user.name,
+        toUser,
+        reason,
+        readBy: [],
+        createdAt: now,
+      });
+      saveEdits(edits);
+      return { ok: true, assignedTo: toUser, record: updated };
+    }
+
+    case 'getEngineerDashboard': {
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const uName = user.name.toLowerCase();
+      const myTickets = evaluated.filter(
+        (r) =>
+          String(r.supportedBy || '').toLowerCase() === uName ||
+          String(r.assignedTo || '').toLowerCase() === uName
+      );
+      let resolved = 0;
+      let pending = 0;
+      let today = 0;
+      const summaryMap = {};
+      for (const r of evaluated) {
+        if (r.startDate === todayStr) today++;
+        const st = String(r.fileStatus || '').toLowerCase();
+        if (st === 'resolved') resolved++;
+        else pending++;
+        const emp = r.supportedBy || 'Unassigned';
+        if (!summaryMap[emp]) {
+          summaryMap[emp] = { employeeName: emp, totalHandled: 0, resolved: 0, pending: 0, inProgress: 0 };
+        }
+        summaryMap[emp].totalHandled++;
+        if (st === 'resolved') summaryMap[emp].resolved++;
+        else if (st === 'in progress') summaryMap[emp].inProgress++;
+        else summaryMap[emp].pending++;
+      }
+      return {
+        myTickets,
+        teamCounts: { total: evaluated.length, today, resolved, pending },
+        colleagueSummary: Object.values(summaryMap).sort((a, b) => b.resolved - a.resolved),
+      };
+    }
+
     case 'getEmployees':
-      return employees;
+      return employees.map((e) => ({
+        ...e,
+        role: e.role === 'TEAM' ? 'SUPPORT_ENGINEER' : e.role,
+        allowedPermits: e.allowedPermits || ['ALL'],
+        customActions: e.customActions || [],
+      }));
 
     case 'saveEmployee': {
-      edits.employees.push({ ...payload, employeeId: `EMP-${Math.floor(1000 + Math.random() * 9000)}` });
+      const idx = edits.employees.findIndex((e) => e.email === payload.email);
+      const item = {
+        ...payload,
+        employeeId: payload.employeeId || `EMP-${Math.floor(1000 + Math.random() * 9000)}`,
+        allowedPermits: payload.allowedPermits || ['ALL'],
+        customActions: payload.customActions || [],
+      };
+      if (idx >= 0) edits.employees[idx] = item;
+      else edits.employees.push(item);
       saveEdits(edits);
-      return payload;
+      return item;
+    }
+
+    case 'getRolePermissions': {
+      const rolePermissions = { ...DEFAULT_ROLE_PERMISSIONS, ...(edits.rolePermissions || {}) };
+      return { rolePermissions, allCapabilities: ALL_CAPABILITIES };
+    }
+
+    case 'saveRolePermissions': {
+      edits.rolePermissions = {
+        ...DEFAULT_ROLE_PERMISSIONS,
+        ...(edits.rolePermissions || {}),
+        [payload.role]: payload.actions || [],
+      };
+      saveEdits(edits);
+      return { role: payload.role, actions: payload.actions || [] };
+    }
+
+    case 'getNotifications': {
+      const notifications = (edits.notifications || []).map((n) => ({
+        ...n,
+        unread: !(n.readBy || []).includes(user.email),
+      }));
+      return { notifications };
+    }
+
+    case 'markNotificationRead': {
+      const target = (edits.notifications || []).find((n) => n.notificationId === payload.notificationId);
+      if (target) {
+        target.readBy = Array.from(new Set([...(target.readBy || []), user.email]));
+        saveEdits(edits);
+      }
+      return { ok: true };
     }
 
     case 'saveDropdownOption': {

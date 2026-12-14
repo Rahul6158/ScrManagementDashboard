@@ -24,7 +24,7 @@ function getActiveHighlightId() {
 }
 
 export function DataSheetView() {
-  const { dropdowns } = useAuth();
+  const { dropdowns, hasAction } = useAuth();
   const toast = useToast();
 
   const [query, setQuery] = useState('');
@@ -152,39 +152,41 @@ export function DataSheetView() {
           </p>
         </div>
 
-        <div className="relative" ref={downloadMenuRef}>
-          <button
-            type="button"
-            onClick={() => setDownloadMenuOpen((o) => !o)}
-            disabled={exporting}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 shadow-xs disabled:opacity-50"
-          >
-            <Download className="h-4 w-4" />
-            {exporting ? 'Preparing...' : 'Download'}
-            <ChevronDown className="h-3.5 w-3.5" />
-          </button>
+        {hasAction('EXPORT_DATA') && (
+          <div className="relative" ref={downloadMenuRef}>
+            <button
+              type="button"
+              onClick={() => setDownloadMenuOpen((o) => !o)}
+              disabled={exporting}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 shadow-xs disabled:opacity-50"
+            >
+              <Download className="h-4 w-4" />
+              {exporting ? 'Preparing...' : 'Download'}
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
 
-          {downloadMenuOpen && (
-            <div className="absolute right-0 mt-1.5 w-48 rounded-xl bg-white border border-slate-200 shadow-lg py-1 z-20">
-              <button
-                type="button"
-                onClick={() => handleDownload('xlsx')}
-                className="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-2"
-              >
-                <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
-                Download Excel (.xlsx)
-              </button>
-              <button
-                type="button"
-                onClick={() => handleDownload('csv')}
-                className="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-2"
-              >
-                <FileText className="h-4 w-4 text-blue-600" />
-                Download CSV (.csv)
-              </button>
-            </div>
-          )}
-        </div>
+            {downloadMenuOpen && (
+              <div className="absolute right-0 mt-1.5 w-48 rounded-xl bg-white border border-slate-200 shadow-lg py-1 z-20">
+                <button
+                  type="button"
+                  onClick={() => handleDownload('xlsx')}
+                  className="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-2"
+                >
+                  <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+                  Download Excel (.xlsx)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownload('csv')}
+                  className="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-2"
+                >
+                  <FileText className="h-4 w-4 text-blue-600" />
+                  Download CSV (.csv)
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Filters */}

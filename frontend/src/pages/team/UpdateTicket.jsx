@@ -16,7 +16,7 @@ function parseReEditChanges(activityType) {
 }
 
 export function UpdateTicket() {
-  const { dropdowns } = useAuth();
+  const { dropdowns, hasAction, isOwnRecord } = useAuth();
   const toast = useToast();
 
   const [searchText, setSearchText] = useState('');
@@ -235,6 +235,9 @@ export function UpdateTicket() {
               <tbody className="divide-y divide-slate-200">
                 {tickets.map((rec) => {
                   const reEditChanges = parseReEditChanges(rec.activityType);
+                  const canEdit =
+                    hasAction('UPDATE_ANY_TICKET') ||
+                    (hasAction('UPDATE_OWN_TICKET') && isOwnRecord(rec));
                   return (
                     <tr key={rec.recordId} className="hover:bg-slate-50/80 transition-colors">
                       <td className="px-4 py-3 font-semibold text-[#141414] whitespace-nowrap">
@@ -279,14 +282,20 @@ export function UpdateTicket() {
                         {rec.startDate || '—'}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => handleUpdateClick(rec)}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#141414] text-[#FAF7F2] text-xs font-semibold hover:bg-[#27272A] shadow-xs cursor-pointer transition-colors"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                          Update
-                        </button>
+                        {canEdit ? (
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateClick(rec)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#141414] text-[#FAF7F2] text-xs font-semibold hover:bg-[#27272A] shadow-xs cursor-pointer transition-colors"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            Update
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-slate-100 text-slate-500 text-xs font-medium border border-slate-200">
+                            Read-Only
+                          </span>
+                        )}
                       </td>
                     </tr>
                   );

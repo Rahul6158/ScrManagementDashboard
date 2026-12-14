@@ -5,13 +5,68 @@
 
 var CONFIG = {
   SPREADSHEET_ID_PROP: 'SCRUTINY_SPREADSHEET_ID',
+  DEFAULT_SPREADSHEET_ID: '1qYqzw3GoslcBEUP1fj4Kze4oJNeqCaHtdPXD-TLeskM',
   GOOGLE_CLIENT_ID_PROP: 'GOOGLE_CLIENT_ID',
   CACHE_TTL_SECONDS: 300, // 5 minutes for reference data cache
+  SESSION_TTL_SECONDS: 28800, // 8 hours for Apps Script session token
   DEFAULT_TIMEZONE: 'Asia/Kolkata',
+  BOOTSTRAP_ADMIN_PROP: 'BOOTSTRAP_ADMIN_EMAIL',
+  BOOTSTRAP_PASSCODE_PROP: 'BOOTSTRAP_ADMIN_PASSCODE',
+
+  ROLES: ['ADMIN', 'OWNER', 'SUPPORT_ENGINEER', 'VIEWER', 'GUEST'],
+  VALID_PERMITS: ['ALL', 'BP', 'LP', 'OC'],
+
+  ALL_CAPABILITIES: [
+    'VIEW_OVERALL_DASHBOARD',
+    'VIEW_ENGINEER_DASHBOARD',
+    'VIEW_TEAM_PERFORMANCE',
+    'VIEW_SOURCE_DATA',
+    'EXPORT_DATA',
+    'VIEW_OWN_TICKETS',
+    'VIEW_ALL_TICKETS_READONLY',
+    'CREATE_TICKET',
+    'UPDATE_OWN_TICKET',
+    'UPDATE_ANY_TICKET',
+    'REASSIGN_OWN_TICKET',
+    'MANAGE_ENGINEERS',
+    'CONFIGURE_GUEST_ACCESS',
+    'MANAGE_ALL_USERS_RBAC'
+  ],
+
+  DEFAULT_ROLE_PERMISSIONS: {
+    OWNER: [
+      'VIEW_OVERALL_DASHBOARD',
+      'VIEW_ENGINEER_DASHBOARD',
+      'VIEW_TEAM_PERFORMANCE',
+      'VIEW_SOURCE_DATA',
+      'EXPORT_DATA',
+      'VIEW_OWN_TICKETS',
+      'VIEW_ALL_TICKETS_READONLY',
+      'CREATE_TICKET',
+      'UPDATE_OWN_TICKET',
+      'UPDATE_ANY_TICKET',
+      'REASSIGN_OWN_TICKET',
+      'MANAGE_ENGINEERS',
+      'CONFIGURE_GUEST_ACCESS'
+    ],
+    SUPPORT_ENGINEER: [
+      'VIEW_ENGINEER_DASHBOARD',
+      'VIEW_OWN_TICKETS',
+      'VIEW_ALL_TICKETS_READONLY',
+      'CREATE_TICKET',
+      'UPDATE_OWN_TICKET',
+      'REASSIGN_OWN_TICKET'
+    ],
+    VIEWER: ['VIEW_OVERALL_DASHBOARD'],
+    GUEST: []
+  },
 
   SHEETS: {
-    RECORDS: 'Scrutiny_Records',
+    RECORDS: 'Sheet1',
+    RECORDS_FALLBACK: 'Scrutiny_Records',
     EMPLOYEES: 'Employees',
+    ROLE_PERMISSIONS: 'Role_Permissions',
+    NOTIFICATIONS: 'Notifications',
     DROPDOWN_MASTER: 'Dropdown_Master',
     AUDIT_LOG: 'Audit_Log',
     DASHBOARD_DATA: 'Dashboard_Data',
@@ -61,7 +116,31 @@ var CONFIG = {
     'Department',
     'Status',
     'Created At',
+    'Updated At',
+    'Allowed Permits',
+    'Custom Actions',
+    'Created By',
+    'Passcode Hash'
+  ],
+
+  ROLE_PERMISSIONS_HEADERS: [
+    'Role',
+    'Allowed Actions',
+    'Updated By',
     'Updated At'
+  ],
+
+  NOTIFICATION_HEADERS: [
+    'Notification ID',
+    'Type',
+    'Record ID',
+    'File No.',
+    'From User',
+    'To User',
+    'Reason',
+    'Target Role',
+    'Read By',
+    'Created At'
   ],
 
   DROPDOWN_HEADERS: [
@@ -145,7 +224,7 @@ var CONFIG = {
  */
 function getSpreadsheet() {
   var props = PropertiesService.getScriptProperties();
-  var ssId = props.getProperty(CONFIG.SPREADSHEET_ID_PROP);
+  var ssId = props.getProperty(CONFIG.SPREADSHEET_ID_PROP) || CONFIG.DEFAULT_SPREADSHEET_ID;
   if (ssId && ssId.trim() !== '') {
     return SpreadsheetApp.openById(ssId.trim());
   }
@@ -154,6 +233,18 @@ function getSpreadsheet() {
     throw new Error('Spreadsheet ID is not configured. Set SCRUTINY_SPREADSHEET_ID in Script Properties.');
   }
   return active;
+}
+
+/**
+ * Returns the master records sheet ('Sheet1' by default, falling back to 'Scrutiny_Records').
+ */
+function getRecordsSheet_(ss) {
+  var s = ss || getSpreadsheet();
+  return (
+    s.getSheetByName(CONFIG.SHEETS.RECORDS) ||
+    s.getSheetByName(CONFIG.SHEETS.RECORDS_FALLBACK) ||
+    null
+  );
 }
 
 /**
@@ -229,6 +320,36 @@ function buildHeaderMap(headers) {
     }
   }
   return map;
+}
+
+function sanitizeFormula_(val) {
+  var s = String(val === null || val === undefined ? '' : val).trim();
+  return /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+}
+
+function hashPasscode_(passcode) {
+  var raw = String(passcode || '').trim();
+  if (!raw) return '';
+  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, raw);
+  var hex = '';
+  for (var i = 0; i < digest.length; i++) {
+    var b = (digest[i] + 256) % 256;
+    var h = b.toString(16);
+    if (h.length === 1) h = '0' + h;
+    hex += h;
+  }
+  return hex;
+}
+
+function safeJsonArray_(raw) {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw;
+  try {
+    var parsed = JSON.parse(String(raw));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
 }
 
 /**

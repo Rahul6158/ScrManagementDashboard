@@ -68,11 +68,18 @@ export function UnifiedDashboard() {
   const [trendMode, setTrendMode] = useState('day'); // 'day' | 'month'
   const [kindMode, setKindMode] = useState('permit'); // 'permit' | 'reason'
 
-  const [summary, setSummary] = useState(() => getCachedResult('getDashboardSummary', filters));
-  const [charts, setCharts] = useState(() => getCachedResult('getChartData', filters));
-  const [empAnalytics, setEmpAnalytics] = useState(
-    () => getCachedResult('getEmployeeAnalytics', filters) || { supportPerformance: [], assignedPerformance: [] }
-  );
+  const [summary, setSummary] = useState(() => {
+    const b = getCachedResult('getDashboardBundle', filters);
+    return b?.summary || getCachedResult('getDashboardSummary', filters);
+  });
+  const [charts, setCharts] = useState(() => {
+    const b = getCachedResult('getDashboardBundle', filters);
+    return b?.charts || getCachedResult('getChartData', filters);
+  });
+  const [empAnalytics, setEmpAnalytics] = useState(() => {
+    const b = getCachedResult('getDashboardBundle', filters);
+    return b?.employeeAnalytics || getCachedResult('getEmployeeAnalytics', filters) || { supportPerformance: [], assignedPerformance: [] };
+  });
   const [empTab, setEmpTab] = useState('supported');
   const [empViewMode, setEmpViewMode] = useState('table'); // 'table' | 'chart'
   const [selectedEmp, setSelectedEmp] = useState(null);
@@ -80,39 +87,30 @@ export function UnifiedDashboard() {
   const [empFilesLoading, setEmpFilesLoading] = useState(false);
   const [selectedIssue, setSelectedIssue] = useState(null);
   const [issueYear, setIssueYear] = useState(CURRENT_YEAR);
-  const [loading, setLoading] = useState(() => !getCachedResult('getDashboardSummary', filters));
+  const [loading, setLoading] = useState(() => !getCachedResult('getDashboardBundle', filters) && !getCachedResult('getDashboardSummary', filters));
 
   const options = dropdowns?.options || {};
   const employees = dropdowns?.employees || [];
 
   const loadData = useCallback(async () => {
-    const cachedSum = getCachedResult('getDashboardSummary', filters);
-    const cachedCharts = getCachedResult('getChartData', filters);
-    const cachedEmp = getCachedResult('getEmployeeAnalytics', filters);
-
-    if (cachedSum && cachedCharts && cachedEmp) {
-      setSummary(cachedSum);
-      setCharts(cachedCharts);
-      setEmpAnalytics(cachedEmp);
+    const cachedBundle = getCachedResult('getDashboardBundle', filters);
+    if (cachedBundle) {
+      setSummary(cachedBundle.summary);
+      setCharts(cachedBundle.charts);
+      setEmpAnalytics(cachedBundle.employeeAnalytics || { supportPerformance: [], assignedPerformance: [] });
       setLoading(false);
       return;
     }
 
     setLoading(true);
     try {
-      // Load KPIs & Employee Performance first, then Charts
-      const [sumRes, empRes] = await Promise.all([
-        api.getDashboardSummary(filters),
-        api.getEmployeeAnalytics(filters).catch(() => ({ supportPerformance: [], assignedPerformance: [] })),
-      ]);
-      setSummary(sumRes);
-      setEmpAnalytics(empRes);
-      setLoading(false);
-
-      const chartRes = await api.getChartData(filters);
-      setCharts(chartRes);
+      const bundle = await api.getDashboardBundle(filters);
+      setSummary(bundle.summary);
+      setEmpAnalytics(bundle.employeeAnalytics || { supportPerformance: [], assignedPerformance: [] });
+      setCharts(bundle.charts);
     } catch (err) {
       toast.error(err.message || 'Failed to load dashboard.');
+    } finally {
       setLoading(false);
     }
   }, [filters, toast]);

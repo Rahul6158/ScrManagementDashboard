@@ -184,10 +184,12 @@ function evaluateRecordSLA(record, nowOverride, bandsOverride) {
   var totalHours = null;
   if (startDt && endDt) {
     var diffMs = endDt.getTime() - startDt.getTime();
-    if (diffMs < 0) {
-      throw new Error('End Date/Time cannot be earlier than Start Date/Time.');
+    if (diffMs >= 0) {
+      totalHours = Math.round((diffMs / 3600000) * 100) / 100;
+    } else {
+      // Historical row has End < Start (e.g., typo in Sheet1); fall back to Total Hours text instead of crashing
+      totalHours = parseDurationHours_(record.totalHours);
     }
-    totalHours = Math.round((diffMs / 3600000) * 100) / 100;
   } else {
     totalHours = parseDurationHours_(record.totalHours);
   }

@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { api, isBackendConfigured } from '../services/api';
+import { api, clearAuthTokens, isBackendConfigured, setAuthTokens } from '../services/api';
 
 const AuthContext = createContext(null);
 
@@ -17,12 +17,13 @@ export function AuthProvider({ children }) {
     setLoading(true);
     setAuthError('');
     try {
+      setAuthTokens({ idToken: token });
       const res = await api.verifySession(token);
       setUser(res.user);
       const dd = await api.getDropdownOptions();
       setDropdowns(dd);
     } catch (err) {
-      sessionStorage.removeItem('scrutiny_id_token');
+      clearAuthTokens();
       setUser(null);
       setAuthError(err.message || 'Authentication failed.');
     } finally {
@@ -32,8 +33,27 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     const existingToken = sessionStorage.getItem('scrutiny_id_token');
+    const existingSession = sessionStorage.getItem('scrutiny_session_token');
+    const storedUserRaw = sessionStorage.getItem('scrutiny_user');
+
     if (existingToken && isBackendConfigured()) {
       loadSession(existingToken);
+    } else if (existingSession && storedUserRaw && isBackendConfigured()) {
+      (async () => {
+        setLoading(true);
+        try {
+          const parsedUser = JSON.parse(storedUserRaw);
+          const dd = await api.getDropdownOptions();
+          setDropdowns(dd);
+          setUser(parsedUser);
+        } catch {
+          clearAuthTokens();
+          sessionStorage.removeItem('scrutiny_user');
+          setUser(null);
+        } finally {
+          setLoading(false);
+        }
+      })();
     } else if (!isBackendConfigured()) {
       (async () => {
         sessionStorage.setItem('scrutiny_demo_role', 'ADMIN');
@@ -56,9 +76,32 @@ export function AuthProvider({ children }) {
   const signInWithGoogleCredential = useCallback(async (credential) => {
     if (!credential) return;
     sessionStorage.removeItem('scrutiny_demo_role');
-    sessionStorage.setItem('scrutiny_id_token', credential);
+    setAuthTokens({ idToken: credential });
     await loadSession(credential);
   }, [loadSession]);
+
+  const signInWithPasscode = useCallback(async (email, passcode) => {
+    setLoading(true);
+    setAuthError('');
+    try {
+      sessionStorage.removeItem('scrutiny_demo_role');
+      const res = await api.loginWithPasscode(email, passcode);
+      if (res?.sessionToken) {
+        setAuthTokens({ sessionToken: res.sessionToken });
+      }
+      sessionStorage.setItem('scrutiny_user', JSON.stringify(res.user));
+      setUser(res.user);
+      const dd = await api.getDropdownOptions();
+      setDropdowns(dd);
+    } catch (err) {
+      clearAuthTokens();
+      sessionStorage.removeItem('scrutiny_user');
+      setUser(null);
+      setAuthError(err.message || 'Invalid email or passcode.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   const signInDemo = useCallback(async (role = 'ADMIN') => {
     if (isBackendConfigured()) return;
@@ -83,14 +126,15 @@ export function AuthProvider({ children }) {
     try {
       const dd = await api.getDropdownOptions();
       setDropdowns(dd);
-    } catch (err) {
+    } catch {
       // ignore
     }
   }, []);
 
   const signOut = useCallback(() => {
-    sessionStorage.removeItem('scrutiny_id_token');
+    clearAuthTokens();
     sessionStorage.removeItem('scrutiny_demo_role');
+    sessionStorage.removeItem('scrutiny_user');
     setUser(null);
     setDropdowns(null);
     setAuthError('');
@@ -98,6 +142,33 @@ export function AuthProvider({ children }) {
       window.google.accounts.id.disableAutoSelect();
     }
   }, []);
+
+  const hasAction = useCallback(
+    (actionKey) => Boolean(user && Array.isArray(user.actions) && user.actions.includes(actionKey)),
+    [user]
+  );
+
+  const canAccessPermit = useCallback(
+    (permitType) => {
+      if (!user) return false;
+      const permits = user.allowedPermits || ['ALL'];
+      return permits.includes('ALL') || permits.includes(String(permitType || '').toUpperCase());
+    },
+    [user]
+  );
+
+  const isOwnRecord = useCallback(
+    (record) => {
+      if (!user || !record) return false;
+      const me = String(user.name || '').trim().toLowerCase();
+      return (
+        me !== '' &&
+        (String(record.supportedBy || '').trim().toLowerCase() === me ||
+          String(record.assignedTo || '').trim().toLowerCase() === me)
+      );
+    },
+    [user]
+  );
 
   return (
     <AuthContext.Provider
@@ -108,9 +179,13 @@ export function AuthProvider({ children }) {
         authError,
         isConfigured: isBackendConfigured(),
         signInWithGoogleCredential,
+        signInWithPasscode,
         signInDemo,
         refreshDropdowns,
         signOut,
+        hasAction,
+        canAccessPermit,
+        isOwnRecord,
       }}
     >
       {children}

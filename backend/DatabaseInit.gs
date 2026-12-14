@@ -17,13 +17,18 @@ function initializeDatabase() {
       spreadsheetName: ss.getName(),
       spreadsheetId: ss.getId(),
       recordsSheet: ensureRecordsSheet_(ss),
-      employeesSheet: ensureSheetWithHeaders_(ss, CONFIG.SHEETS.EMPLOYEES, CONFIG.EMPLOYEE_HEADERS),
+      employeesSheet: ensureEmployeesSheet_(ss),
+      seededEmployees: seedEmployeesFromRecords_(ss),
+      rolePermissionsSheet: ensureRolePermissionsSheet_(ss),
+      notificationsSheet: ensureSheetWithHeaders_(ss, CONFIG.SHEETS.NOTIFICATIONS, CONFIG.NOTIFICATION_HEADERS),
       dropdownSheet: ensureDropdownMaster_(ss),
       auditSheet: ensureSheetWithHeaders_(ss, CONFIG.SHEETS.AUDIT_LOG, CONFIG.AUDIT_HEADERS),
       slaConfigSheet: ensureSLAConfigSheet_(ss),
       dashboardDataSheet: ensureSheetWithHeaders_(ss, CONFIG.SHEETS.DASHBOARD_DATA, ['Metric Key', 'Metric Value', 'Updated At'])
     };
     invalidateRecordsCache_();
+    if (typeof invalidateEmployeesCache_ === 'function') invalidateEmployeesCache_();
+    CacheService.getScriptCache().remove('ROLE_PERMISSIONS_V2');
     return summary;
   } finally {
     lock.releaseLock();
@@ -38,7 +43,7 @@ function initializeDatabase() {
  * - Backfills Record ID for any historical rows that lack one.
  */
 function ensureRecordsSheet_(ss) {
-  var sheet = ss.getSheetByName(CONFIG.SHEETS.RECORDS);
+  var sheet = getRecordsSheet_(ss);
   var created = false;
   if (!sheet) {
     sheet = ss.insertSheet(CONFIG.SHEETS.RECORDS);
@@ -165,6 +170,126 @@ function ensureSheetWithHeaders_(ss, sheetName, headers) {
     sheet.setFrozenRows(1);
   }
   return { created: false, rows: Math.max(0, sheet.getLastRow() - 1) };
+}
+
+function ensureEmployeesSheet_(ss) {
+  var info = ensureSheetWithHeaders_(ss, CONFIG.SHEETS.EMPLOYEES, CONFIG.EMPLOYEE_HEADERS);
+  var sheet = ss.getSheetByName(CONFIG.SHEETS.EMPLOYEES);
+  var lastCol = sheet.getLastColumn();
+  if (lastCol > 0) {
+    var existing = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) {
+      return String(h || '').trim();
+    });
+    var lower = {};
+    for (var i = 0; i < existing.length; i++) {
+      if (existing[i]) lower[existing[i].toLowerCase()] = true;
+    }
+    var missing = [];
+    for (var j = 0; j < CONFIG.EMPLOYEE_HEADERS.length; j++) {
+      var col = CONFIG.EMPLOYEE_HEADERS[j];
+      if (!lower[col.toLowerCase()]) missing.push(col);
+    }
+    if (missing.length > 0) {
+      sheet.getRange(1, lastCol + 1, 1, missing.length).setValues([missing]);
+      info.addedColumns = missing;
+    }
+  }
+  return info;
+}
+
+/**
+ * Scans Sheet1 (Supported By & Assigned To) and seeds any missing people into Employees
+ * as SUPPORT_ENGINEER users so all existing team members are immediately available.
+ */
+function seedEmployeesFromRecords_(ss) {
+  var recSheet = getRecordsSheet_(ss);
+  var empSheet = ss.getSheetByName(CONFIG.SHEETS.EMPLOYEES);
+  if (!recSheet || !empSheet || recSheet.getLastRow() <= 1) {
+    return { added: 0 };
+  }
+
+  var recData = recSheet.getDataRange().getValues();
+  var recH = buildHeaderMap(recData[0]);
+  var supIdx = recH['supported by'];
+  var asgIdx = recH['assigned to'];
+  if (supIdx === undefined && asgIdx === undefined) {
+    return { added: 0 };
+  }
+
+  var namesMap = {};
+  for (var i = 1; i < recData.length; i++) {
+    if (supIdx !== undefined) {
+      var sName = String(recData[i][supIdx] || '').trim();
+      if (sName) namesMap[sName.toLowerCase()] = sName;
+    }
+    if (asgIdx !== undefined) {
+      var aName = String(recData[i][asgIdx] || '').trim();
+      if (aName) namesMap[aName.toLowerCase()] = aName;
+    }
+  }
+
+  var empData = empSheet.getDataRange().getValues();
+  var empH = buildHeaderMap(empData[0]);
+  var existingNames = {};
+  for (var j = 1; j < empData.length; j++) {
+    var en = String(empData[j][empH['name']] || '').trim().toLowerCase();
+    if (en) existingNames[en] = true;
+  }
+
+  var defaultPass = PropertiesService.getScriptProperties().getProperty('DEFAULT_USER_PASSCODE') || '1234';
+  var defaultHash = hashPasscode_(defaultPass);
+  var now = formatTimestamp(new Date());
+  var colCount = empData[0].length;
+  var newRows = [];
+  var seq = Math.max(100, empData.length);
+
+  var keys = Object.keys(namesMap).sort();
+  for (var k = 0; k < keys.length; k++) {
+    var lowerName = keys[k];
+    if (existingNames[lowerName]) continue;
+    var displayName = namesMap[lowerName];
+    var cleanSlug = lowerName.replace(/[^a-z0-9]/g, '') || ('user' + seq);
+    seq++;
+
+    var rowArr = new Array(colCount);
+    for (var c = 0; c < colCount; c++) rowArr[c] = '';
+    if (empH['employee id'] !== undefined) rowArr[empH['employee id']] = 'EMP-' + seq;
+    if (empH['name'] !== undefined) rowArr[empH['name']] = displayName;
+    if (empH['email'] !== undefined) rowArr[empH['email']] = cleanSlug + '@apdpms.local';
+    if (empH['role'] !== undefined) rowArr[empH['role']] = 'SUPPORT_ENGINEER';
+    if (empH['department'] !== undefined) rowArr[empH['department']] = 'Scrutiny Support';
+    if (empH['status'] !== undefined) rowArr[empH['status']] = 'Active';
+    if (empH['created at'] !== undefined) rowArr[empH['created at']] = now;
+    if (empH['updated at'] !== undefined) rowArr[empH['updated at']] = now;
+    if (empH['allowed permits'] !== undefined) rowArr[empH['allowed permits']] = 'ALL';
+    if (empH['custom actions'] !== undefined) rowArr[empH['custom actions']] = '[]';
+    if (empH['created by'] !== undefined) rowArr[empH['created by']] = 'SYSTEM_SEED';
+    if (empH['passcode hash'] !== undefined) rowArr[empH['passcode hash']] = defaultHash;
+    newRows.push(rowArr);
+  }
+
+  if (newRows.length > 0) {
+    empSheet.getRange(empSheet.getLastRow() + 1, 1, newRows.length, colCount).setValues(newRows);
+  }
+  return { added: newRows.length };
+}
+
+function ensureRolePermissionsSheet_(ss) {
+  var info = ensureSheetWithHeaders_(ss, CONFIG.SHEETS.ROLE_PERMISSIONS, CONFIG.ROLE_PERMISSIONS_HEADERS);
+  var sheet = ss.getSheetByName(CONFIG.SHEETS.ROLE_PERMISSIONS);
+  if (sheet.getLastRow() <= 1) {
+    var now = formatTimestamp(new Date());
+    var adminEmail = PropertiesService.getScriptProperties().getProperty(CONFIG.BOOTSTRAP_ADMIN_PROP) || 'SYSTEM';
+    var roles = Object.keys(CONFIG.DEFAULT_ROLE_PERMISSIONS);
+    var rows = roles.map(function (role) {
+      return [role, JSON.stringify(CONFIG.DEFAULT_ROLE_PERMISSIONS[role]), adminEmail, now];
+    });
+    if (rows.length > 0) {
+      sheet.getRange(2, 1, rows.length, CONFIG.ROLE_PERMISSIONS_HEADERS.length).setValues(rows);
+      info.seeded = rows.length;
+    }
+  }
+  return info;
 }
 
 function ensureDropdownMaster_(ss) {

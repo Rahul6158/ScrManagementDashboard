@@ -1,15 +1,32 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Navigate } from 'react-router-dom';
-import { ShieldCheck, AlertCircle, Settings } from 'lucide-react';
+import { ShieldCheck, AlertCircle, Settings, Lock } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getGoogleClientId } from '../services/api';
+import { getDefaultRoute } from '../components/common/ProtectedRoute';
 
 export function LoginPage() {
-  const { user, loading, authError, isConfigured, signInWithGoogleCredential, signInDemo } = useAuth();
+  const {
+    user,
+    loading,
+    authError,
+    isConfigured,
+    signInWithGoogleCredential,
+    signInWithPasscode,
+    signInDemo,
+    hasAction,
+  } = useAuth();
   const btnRef = useRef(null);
+  const [email, setEmail] = useState('');
+  const [passcode, setPasscode] = useState('');
+
+  const isAppsScriptIframe =
+    typeof window !== 'undefined' &&
+    (window.location.hostname.includes('googleusercontent.com') ||
+      window.location.hostname.includes('script.google.com'));
 
   useEffect(() => {
-    if (!isConfigured || user || loading) return;
+    if (!isConfigured || isAppsScriptIframe || user || loading) return;
 
     const initGsi = () => {
       if (!window.google?.accounts?.id || !btnRef.current) return;
@@ -40,27 +57,33 @@ export function LoginPage() {
       }, 250);
       return () => clearInterval(timer);
     }
-  }, [isConfigured, user, loading, signInWithGoogleCredential]);
+  }, [isConfigured, isAppsScriptIframe, user, loading, signInWithGoogleCredential]);
 
   if (user) {
-    return <Navigate to="/dashboard" replace />;
+    return <Navigate to={getDefaultRoute(hasAction)} replace />;
   }
 
+  const handlePasscodeSubmit = async (e) => {
+    e.preventDefault();
+    if (!email.trim() || !passcode.trim()) return;
+    await signInWithPasscode(email.trim(), passcode.trim());
+  };
+
   return (
-    <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-8 border border-slate-200">
-        <div className="flex flex-col items-center text-center mb-8">
-          <div className="h-12 w-12 rounded-xl bg-blue-600 flex items-center justify-center text-white mb-4 shadow-md">
-            <ShieldCheck className="h-7 w-7" />
+    <div className="min-h-screen bg-[#FAF7F2] flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-8 border border-[#DFD6C5]">
+        <div className="flex flex-col items-center text-center mb-6">
+          <div className="h-12 w-12 rounded-xl bg-[#141414] flex items-center justify-center text-[#FAF7F2] mb-4 shadow-sm">
+            <ShieldCheck className="h-6 w-6" />
           </div>
-          <h1 className="text-xl font-bold text-slate-900">Scrutiny Support Management System</h1>
-          <p className="mt-1.5 text-sm text-slate-500">
-            Sign in with your authorized Google workspace account to access the portal.
+          <h1 className="text-xl font-bold text-[#141414]">APDPMS Scrutiny Management</h1>
+          <p className="mt-1.5 text-sm text-[#57534E]">
+            Sign in with your authorized workspace credentials to access the portal.
           </p>
         </div>
 
         {authError && (
-          <div className="mb-6 flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 p-3.5 text-sm text-red-800">
+          <div className="mb-5 flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-3.5 text-xs text-red-800">
             <AlertCircle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
             <span>{authError}</span>
           </div>
@@ -70,55 +93,91 @@ export function LoginPage() {
           <div className="space-y-4">
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2.5">
               <p className="text-xs font-semibold text-slate-800">
-                Local Preview Mode (Empty Browser Storage)
+                Local Preview Mode
               </p>
               <p className="text-xs text-slate-600">
-                Apps Script & Google OAuth are not configured yet. You can test the full application right now with empty local data:
+                Apps Script is not configured yet. Test the application locally:
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
                 <button
                   type="button"
                   onClick={() => signInDemo('ADMIN')}
-                  className="px-3 py-2.5 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 shadow-xs"
+                  disabled={loading}
+                  className="px-4 py-2.5 rounded-lg bg-[#141414] text-white text-xs font-semibold hover:bg-[#27272A] disabled:opacity-50"
                 >
                   Enter as Admin
                 </button>
                 <button
                   type="button"
-                  onClick={() => signInDemo('TEAM')}
-                  className="px-3 py-2.5 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-100"
+                  onClick={() => signInDemo('SUPPORT_ENGINEER')}
+                  disabled={loading}
+                  className="px-4 py-2.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-50"
                 >
-                  Enter as Team
+                  Enter as Engineer
                 </button>
               </div>
             </div>
-
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-left text-xs text-amber-900 space-y-2">
-              <div className="flex items-center gap-2 font-semibold text-sm">
-                <Settings className="h-4 w-4 text-amber-700" />
-                Connect Google Sheets (Production)
-              </div>
-              <p>
-                Create <code className="bg-amber-100 px-1 py-0.5 rounded">frontend/.env</code> from{' '}
-                <code className="bg-amber-100 px-1 py-0.5 rounded">.env.example</code> and set{' '}
-                <code className="bg-amber-100 px-1 py-0.5 rounded">VITE_APPS_SCRIPT_URL</code> and{' '}
-                <code className="bg-amber-100 px-1 py-0.5 rounded">VITE_GOOGLE_CLIENT_ID</code>.
-              </p>
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900 flex items-start gap-2.5">
+              <Settings className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>
+                Set <code>VITE_APPS_SCRIPT_URL</code> and <code>VITE_GOOGLE_CLIENT_ID</code> in <code>frontend/.env</code> for production.
+              </span>
             </div>
           </div>
         ) : (
-          <div className="flex flex-col items-center gap-4">
-            {loading ? (
-              <div className="flex items-center gap-2 text-sm text-slate-600 py-3">
-                <div className="h-4 w-4 rounded-full border-2 border-blue-600 border-t-transparent animate-spin" />
-                Verifying account authorization...
+          <div className="space-y-5">
+            {/* Email + Passcode Form (works inside Apps Script /exec & everywhere) */}
+            <form onSubmit={handlePasscodeSubmit} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-bold text-[#141414] mb-1">
+                  Registered Email
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@organization.com"
+                  className="w-full rounded-lg border-[1.5px] border-slate-300 bg-slate-50/70 px-3.5 py-2.5 text-sm text-[#141414] placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                />
               </div>
-            ) : (
-              <div ref={btnRef} className="min-h-[44px] flex items-center justify-center" />
+              <div>
+                <label className="block text-xs font-bold text-[#141414] mb-1">
+                  Passcode
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={passcode}
+                  onChange={(e) => setPasscode(e.target.value)}
+                  placeholder="Enter your passcode"
+                  className="w-full rounded-lg border-[1.5px] border-slate-300 bg-slate-50/70 px-3.5 py-2.5 text-sm text-[#141414] placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[#141414] text-[#FAF7F2] text-sm font-semibold py-2.5 hover:bg-[#27272A] disabled:opacity-50"
+              >
+                <Lock className="h-4 w-4" />
+                {loading ? 'Signing in...' : 'Sign In'}
+              </button>
+            </form>
+
+            {!isAppsScriptIframe && (
+              <>
+                <div className="relative flex items-center py-1">
+                  <div className="flex-grow border-t border-slate-200" />
+                  <span className="shrink mx-3 text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+                    Or
+                  </span>
+                  <div className="flex-grow border-t border-slate-200" />
+                </div>
+                <div className="flex justify-center">
+                  <div ref={btnRef} />
+                </div>
+              </>
             )}
-            <p className="text-xs text-slate-400 text-center">
-              Role permissions (Admin / Team) are verified server-side against the Employees sheet.
-            </p>
           </div>
         )}
       </div>

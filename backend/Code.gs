@@ -5,14 +5,18 @@
  */
 
 function doGet(e) {
-  var action = (e && e.parameter && e.parameter.action) || 'health';
+  var action = (e && e.parameter && e.parameter.action) || '';
   if (action === 'health') {
     return jsonResponse(true, 'Scrutiny Support Management System API is running.', {
       version: '1.0.0',
       timestamp: formatTimestamp(new Date())
     });
   }
-  return jsonResponse(false, 'Use POST requests for authenticated API operations.');
+  return HtmlService.createHtmlOutputFromFile('index')
+    .setTitle('APDPMS Scrutiny Management System')
+    .setFaviconUrl('https://www.gstatic.com/images/branding/product/1x/sheets_2020q4_48dp.png')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
 function doPost(e) {
@@ -29,19 +33,26 @@ function doPost(e) {
       return jsonResponse(false, 'Missing API action.');
     }
 
-    // Authenticate & resolve authoritative role from Google Sheets Employees directory
+    if (action === 'verifySession') {
+      return jsonResponse(true, 'Session verified', handleVerifySession(body));
+    }
+    if (action === 'loginWithPasscode') {
+      return jsonResponse(true, 'Login successful', handlePasswordLogin(body));
+    }
+
+    // Authenticate via 8h sessionToken (or idToken fallback) & resolve RBAC capabilities
     var user = requireAuth(body);
 
     var result;
     switch (action) {
-      case 'verifySession':
-        result = { user: user };
-        break;
       case 'createRecord':
         result = handleCreateRecord(user, payload);
         break;
       case 'updateRecord':
         result = handleUpdateRecord(user, payload);
+        break;
+      case 'reassignTicket':
+        result = handleReassignTicket(user, payload);
         break;
       case 'searchTicket':
         result = handleSearchTicket(user, payload);
@@ -51,6 +62,12 @@ function doPost(e) {
         break;
       case 'getMyRecords':
         result = handleGetMyRecords(user, payload);
+        break;
+      case 'getEngineerDashboard':
+        result = handleGetEngineerDashboard(user);
+        break;
+      case 'getDashboardBundle':
+        result = handleGetDashboardBundle(user, payload);
         break;
       case 'getDashboardSummary':
         result = handleGetDashboardSummary(user, payload);
@@ -75,6 +92,18 @@ function doPost(e) {
         break;
       case 'saveEmployee':
         result = handleSaveEmployee(user, payload);
+        break;
+      case 'getRolePermissions':
+        result = handleGetRolePermissions(user);
+        break;
+      case 'saveRolePermissions':
+        result = handleSaveRolePermissions(user, payload);
+        break;
+      case 'getNotifications':
+        result = handleGetNotifications(user);
+        break;
+      case 'markNotificationRead':
+        result = handleMarkNotificationRead(user, payload);
         break;
       case 'saveDropdownOption':
         result = handleSaveDropdownOption(user, payload);
@@ -104,9 +133,22 @@ function setupSystemWithFirstAdmin() {
   var ss = getSpreadsheet();
   var empSheet = ss.getSheetByName(CONFIG.SHEETS.EMPLOYEES);
   if (empSheet.getLastRow() <= 1) {
-    var ownerEmail = Session.getEffectiveUser().getEmail();
+    var propEmail = PropertiesService.getScriptProperties().getProperty(CONFIG.BOOTSTRAP_ADMIN_PROP);
+    var ownerEmail = (propEmail && propEmail.trim()) || Session.getEffectiveUser().getEmail();
     var now = formatTimestamp(new Date());
-    empSheet.appendRow(['EMP-0001', ownerEmail.split('@')[0], ownerEmail.toLowerCase(), 'ADMIN', 'Administration', 'Active', now, now]);
+    empSheet.appendRow([
+      'EMP-0001',
+      ownerEmail.split('@')[0],
+      ownerEmail.toLowerCase(),
+      'ADMIN',
+      'Administration',
+      'Active',
+      now,
+      now,
+      'ALL',
+      '[]',
+      'SYSTEM_BOOTSTRAP'
+    ]);
     invalidateEmployeesCache_();
     Logger.log('Registered first ADMIN: ' + ownerEmail);
   }

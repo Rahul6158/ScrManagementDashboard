@@ -84,7 +84,74 @@ function computeKPIsFromRecords_(records) {
   };
 }
 
+function invalidateDashboardCache_() {
+  try {
+    CacheService.getScriptCache().removeAll([
+      'DASH_BUNDLE_ALL',
+      'DASH_BUNDLE_OWNER',
+      'DASH_BUNDLE_ADMIN'
+    ]);
+  } catch (e) {}
+}
+
+function handleGetDashboardBundle(user, payload) {
+  requireAction(user, 'VIEW_OVERALL_DASHBOARD');
+  var f = payload || {};
+  var isUnfiltered = !f.startDate && !f.endDate && !f.supportReason && !f.application && !f.permitType && !f.fileStatus && !f.supportedBy && !f.query;
+  var cacheKey = 'DASH_BUNDLE_ALL';
+  var cache = CacheService.getScriptCache();
+
+  if (isUnfiltered) {
+    var cached = cache.get(cacheKey);
+    if (cached) {
+      try {
+        var parsed = JSON.parse(cached);
+        parsed.role = user.role;
+        return parsed;
+      } catch (e) {}
+    }
+  }
+
+  var db = readAllRecords_();
+  var accessible = db.records.filter(function (r) { return canAccessRecord(user, r); });
+  var filtered = filterRecords_(accessible, f);
+
+  var kpis = computeKPIsFromRecords_(filtered);
+  var recent = filtered
+    .slice()
+    .sort(function (a, b) {
+      return String(b.updatedAt || b.startDate).localeCompare(String(a.updatedAt || a.startDate));
+    })
+    .slice(0, 10);
+
+  var summary = {
+    role: user.role,
+    kpis: kpis,
+    recentSubmissions: recent
+  };
+
+  var charts = buildChartsFromFiltered_(filtered);
+  var employeeAnalytics = hasAction(user, 'VIEW_TEAM_PERFORMANCE')
+    ? buildEmployeeAnalyticsFromFiltered_(filtered)
+    : { supportPerformance: [], assignedPerformance: [] };
+
+  var bundle = {
+    summary: summary,
+    charts: charts,
+    employeeAnalytics: employeeAnalytics
+  };
+
+  if (isUnfiltered) {
+    try {
+      cache.put(cacheKey, JSON.stringify(bundle), CONFIG.CACHE_TTL_SECONDS);
+    } catch (e) {}
+  }
+
+  return bundle;
+}
+
 function handleGetDashboardSummary(user, payload) {
+  requireAction(user, 'VIEW_OVERALL_DASHBOARD');
   var db = readAllRecords_();
   var accessible = db.records.filter(function (r) { return canAccessRecord(user, r); });
   var filtered = filterRecords_(accessible, payload || {});
@@ -105,9 +172,14 @@ function handleGetDashboardSummary(user, payload) {
 }
 
 function handleGetChartData(user, payload) {
+  requireAction(user, 'VIEW_OVERALL_DASHBOARD');
   var db = readAllRecords_();
   var accessible = db.records.filter(function (r) { return canAccessRecord(user, r); });
   var filtered = filterRecords_(accessible, payload || {});
+  return buildChartsFromFiltered_(filtered);
+}
+
+function buildChartsFromFiltered_(filtered) {
 
   // 1. Ticket Status Distribution
   var statusMap = { Resolved: 0, Pending: 0, 'In Progress': 0, 'On Hold': 0 };
@@ -333,9 +405,14 @@ function handleGetChartData(user, payload) {
 }
 
 function handleGetEmployeeAnalytics(user, payload) {
+  requireAction(user, 'VIEW_TEAM_PERFORMANCE');
   var db = readAllRecords_();
   var accessible = db.records.filter(function (r) { return canAccessRecord(user, r); });
   var filtered = filterRecords_(accessible, payload || {});
+  return buildEmployeeAnalyticsFromFiltered_(filtered);
+}
+
+function buildEmployeeAnalyticsFromFiltered_(filtered) {
 
   var supportStats = {};
   var assignedStats = {};
@@ -512,7 +589,65 @@ function handleGetSLAReport(user, payload) {
   };
 }
 
+function handleGetEngineerDashboard(user) {
+  requireAction(user, 'VIEW_ENGINEER_DASHBOARD');
+  var db = readAllRecords_();
+  var records = db.records;
+  var todayStr = formatDateOnly(new Date(), CONFIG.DEFAULT_TIMEZONE);
+
+  var myTickets = records.filter(function (r) {
+    return isOwnRecord(user, r);
+  });
+
+  var resolvedCount = 0;
+  var pendingCount = 0;
+  var todayCount = 0;
+  var summaryMap = {};
+
+  for (var i = 0; i < records.length; i++) {
+    var r = records[i];
+    if (r.startDate === todayStr) todayCount++;
+    var statusNorm = String(r.fileStatus || '').trim().toLowerCase();
+    if (statusNorm === 'resolved') resolvedCount++;
+    else pendingCount++;
+
+    // Pre-aggregated colleague workload summary (no raw Remarks or bulk Source Data)
+    var empName = String(r.supportedBy || 'Unassigned').trim();
+    if (!summaryMap[empName]) {
+      summaryMap[empName] = {
+        employeeName: empName,
+        totalHandled: 0,
+        resolved: 0,
+        pending: 0,
+        inProgress: 0
+      };
+    }
+    summaryMap[empName].totalHandled++;
+    if (statusNorm === 'resolved') summaryMap[empName].resolved++;
+    else if (statusNorm === 'in progress') summaryMap[empName].inProgress++;
+    else summaryMap[empName].pending++;
+  }
+
+  var colleagueSummary = Object.keys(summaryMap).map(function (k) {
+    return summaryMap[k];
+  }).sort(function (a, b) {
+    return b.resolved - a.resolved;
+  });
+
+  return {
+    myTickets: myTickets,
+    teamCounts: {
+      total: records.length,
+      today: todayCount,
+      resolved: resolvedCount,
+      pending: pendingCount
+    },
+    colleagueSummary: colleagueSummary
+  };
+}
+
 function handleExportReport(user, payload) {
+  requireAction(user, 'EXPORT_DATA');
   var db = readAllRecords_();
   // Enforce authorization: never export records user cannot access
   var accessible = db.records.filter(function (r) { return canAccessRecord(user, r); });
